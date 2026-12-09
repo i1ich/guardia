@@ -22,4 +22,5 @@ def test_builds_a_bounded_model_without_tools():
     assert chat.model_name == "anthropic/claude-sonnet-5"
     assert chat.openai_api_base == model.OPENROUTER_BASE_URL
     assert chat.max_tokens == model.MAX_TOKENS_PER_CALL
+    assert chat.extra_body["reasoning"]["max_tokens"] < model.MAX_TOKENS_PER_CALL
     assert "sk-or-test-not-real" not in repr(chat)

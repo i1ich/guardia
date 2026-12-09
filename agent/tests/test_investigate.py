@@ -4,8 +4,17 @@ import pytest
 
 from guardia_agent.graph import build_triage_graph
 from guardia_agent.investigate import (
+    CONFIDENCE_DEFINITIONS,
     MAX_ITERATIONS,
+    SUFFICIENCY_RULES,
     SYSTEM_PROMPT,
+    assess_sufficiency,
+    system_prompt,
+    WireOutput,
+    WireStep,
+    make_chat_hypothesizer,
+    tool_catalog,
+    valid_step,
     Claim,
     Hypothesis,
     HypothesisOutput,
@@ -160,7 +169,8 @@ def test_invalid_model_requested_steps_are_ignored():
 
     out = run(hyp)
     assert out["pending_steps"] == []
-    assert out["handoff_reason"] == "no-new-evidence"
+    assert [s["tool"] for s in out["rejected_steps"]] == ["set_param", "query_logs"]
+    assert out["handoff_reason"] == "invalid-steps"
 
 
 def test_model_never_sees_secrets_in_evidence():
@@ -225,3 +235,141 @@ def test_redacted_evidence_keeps_a_resolvable_ref():
 def test_without_a_hypothesizer_the_graph_still_stops_after_plan():
     out = build_triage_graph().invoke({"envelope": alarm(), "now_epoch": NOW})
     assert "evidence_plan" in out and "evidence" not in out
+
+
+# ------------------------------------------------- sufficiency (S1-S4) and prompt
+
+EVIDENCE = [
+    {"id": "E1", "type": "log"},
+    {"id": "E2", "type": "metric"},
+    {"id": "E3", "type": "runbook"},
+    {"id": "E4", "type": "gap"},
+]
+
+
+def hyp_(rank, confidence, ids):
+    return Hypothesis(rank=rank, cause=f"cause {rank}", confidence=confidence, claims=[Claim(text="c", evidence_ids=ids)])
+
+
+@pytest.mark.parametrize(
+    "hypotheses, expected",
+    [
+        ([], (False, "no-cited-hypothesis")),  # S1
+        ([hyp_(1, "medium", ["E1"])], (False, "top-not-high-confidence")),  # S2
+        ([hyp_(1, "high", ["E3", "E4"])], (False, "top-cites-no-direct-evidence")),  # S3: runbook/gap only
+        ([hyp_(1, "high", ["E1"]), hyp_(2, "high", ["E2"])], (False, "ambiguous-top")),  # S4
+        ([hyp_(1, "high", ["E1", "E3"]), hyp_(2, "medium", ["E2"])], (True, "ok")),
+        ([hyp_(2, "low", ["E2"]), hyp_(1, "high", ["E2"])], (True, "ok")),  # top = lowest rank, not list order
+    ],
+)
+def test_assess_sufficiency_rules(hypotheses, expected):
+    assert assess_sufficiency(hypotheses, EVIDENCE) == expected
+
+
+def test_code_not_the_model_decides_sufficiency():
+    def hyp(payload):  # model says "not sufficient" but S1-S4 hold
+        log = next(e["id"] for e in payload["evidence"] if e["type"] == "log")
+        return HypothesisOutput(hypotheses=[cited([log])], sufficient=False), 10
+
+    out = run(hyp)
+    assert out["outcome"] == "hypotheses-ready"
+    assert out["sufficiency_reason"] == "ok" and out["model_sufficient"] is False
+
+
+def test_model_claiming_sufficiency_on_medium_confidence_is_not_done():
+    def hyp(payload):
+        log = next(e["id"] for e in payload["evidence"] if e["type"] == "log")
+        h = Hypothesis(rank=1, cause="maybe", confidence="medium", claims=[Claim(text="t", evidence_ids=[log])])
+        return HypothesisOutput(hypotheses=[h], sufficient=True), 10
+
+    out = run(hyp)
+    assert out["outcome"] == "needs-human"
+    assert out["sufficiency_reason"] == "top-not-high-confidence"
+
+
+def test_a_runbook_citation_alone_is_not_sufficient():
+    def hyp(payload):
+        rb = next(e["id"] for e in payload["evidence"] if e["type"] == "runbook")
+        return HypothesisOutput(hypotheses=[cited([rb])], sufficient=True), 10
+
+    out = run(hyp)
+    assert out["sufficiency_reason"] == "top-cites-no-direct-evidence"
+    assert out["outcome"] == "needs-human"
+
+
+def test_insufficient_round_with_a_valid_request_gathers_again():
+    calls = {"n": 0}
+
+    def hyp(payload):
+        calls["n"] += 1
+        log = next(e["id"] for e in payload["evidence"] if e["type"] == "log")
+        if calls["n"] == 1:
+            assert payload["rounds_left"] == MAX_ITERATIONS - 1
+            h = Hypothesis(rank=1, cause="maybe", confidence="medium", claims=[Claim(text="t", evidence_ids=[log])])
+            step = PlanStepRequest(tool="query_logs", args={"function": "photolist-analyze-photo", "window_minutes": 120})
+            return HypothesisOutput(hypotheses=[h], more_evidence=[step]), 10
+        return HypothesisOutput(hypotheses=[cited([log])]), 10
+
+    out = run(hyp)
+    assert calls["n"] == 2 and out["iteration"] == 2
+    assert out["outcome"] == "hypotheses-ready"
+
+
+def test_prompt_states_the_definitions_and_every_tool_argument():
+    prompt = system_prompt()
+    for level, text in CONFIDENCE_DEFINITIONS.items():
+        assert f"- {level}: {text}." in prompt
+    for rule_id, _, text in SUFFICIENCY_RULES:
+        assert f"- {rule_id}: {text}." in prompt
+    import tools.read as read
+
+    for tool, model in {
+        "query_logs": read.QueryLogsArgs, "get_metrics": read.GetMetricsArgs,
+        "recent_deployments": read.RecentDeploymentsArgs, "stack_resources": read.StackResourcesArgs,
+        "param_metadata": read.ParamMetadataArgs, "dependency_probe": read.DependencyProbeArgs,
+        "search_runbook": read.SearchRunbookArgs,
+    }.items():
+        line = next(l for l in tool_catalog().splitlines() if l.startswith(f"- {tool}:"))
+        for arg in model.model_fields:
+            assert f"{arg}:" in line
+    assert "<=1440" in tool_catalog()  # query_logs window bound is visible to the model
+
+
+def test_catalog_examples_are_valid_steps():
+    assert valid_step(PlanStepRequest(tool="query_logs", args={"function": "f", "window_minutes": 1440}))
+    assert not valid_step(PlanStepRequest(tool="query_logs", args={"function": "f", "window_minutes": 1441}))
+
+
+def test_wire_step_parses_json_args_and_rejects_garbage():
+    ok = WireStep(tool="query_logs", args_json='{"function": "f", "window_minutes": 60}').to_request()
+    assert ok.args == {"function": "f", "window_minutes": 60} and valid_step(ok)
+    for raw in ("not json", "[1, 2]", '"text"'):
+        bad = WireStep(tool="query_logs", args_json=raw).to_request()
+        assert not valid_step(bad)
+
+
+def test_chat_hypothesizer_converts_the_wire_format():
+    from langchain_core.messages import AIMessage
+
+    wire = WireOutput(
+        hypotheses=[cited(["E1"])],
+        more_evidence=[WireStep(tool="query_logs", args_json='{"function": "f", "window_minutes": 30}')],
+    )
+
+    class FakeChat:
+        def with_structured_output(self, schema, include_raw):
+            assert schema is WireOutput and include_raw
+
+            class Runnable:
+                def invoke(self, prompt):
+                    return {"parsed": wire, "raw": AIMessage(content="", usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10})}
+
+            return Runnable()
+
+    out, tokens = make_chat_hypothesizer(FakeChat())({"system": "s", "incident": {}, "evidence": []})
+    assert tokens == 10
+    assert out.more_evidence[0].args == {"function": "f", "window_minutes": 30}
+
+
+def test_prompt_defines_cause_versus_symptom():
+    assert "is not a cause" in system_prompt() and "args_json" in system_prompt()

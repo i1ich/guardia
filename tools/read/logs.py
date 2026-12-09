@@ -30,7 +30,10 @@ class QueryLogsArgs(BaseModel):
     window_minutes: int = Field(15, ge=1, le=1440, description="How far back to search, in minutes.")
     filter: str | None = Field(
         None,
-        description="Optional CloudWatch Logs Insights filter expression, e.g. 'ERROR' or 'like /timeout/i'.",
+        description=(
+            "Optional CloudWatch Logs Insights filter expression, inserted after 'filter', "
+            "e.g. '@message like /(?i)timeout/' or '@message like /ERROR|Exception/'."
+        ),
     )
 
 

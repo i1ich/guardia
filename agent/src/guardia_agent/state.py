@@ -29,8 +29,11 @@ class IncidentState(TypedDict, total=False):
     hypotheses: list[dict[str, Any]]  # ranked, every claim cited
     dropped_claims: list[dict[str, Any]]  # uncited/unknown-id claims removed by the parser (M3 input)
     tokens_used: int
-    sufficient: bool
-    handoff_reason: str  # token-budget | max-iterations | no-new-evidence
+    sufficient: bool  # decided by assess_sufficiency (S1-S4), not by the model
+    sufficiency_reason: str  # "ok" or the failed rule's code, e.g. top-not-high-confidence
+    model_sufficient: bool  # the model's own flag, recorded for diagnostics only
+    rejected_steps: list[dict[str, Any]]  # model-requested steps that failed validation
+    handoff_reason: str  # token-budget | max-iterations | invalid-steps | no-new-evidence
     outcome: str  # hypotheses-ready | needs-human
     now_epoch: float  # test seam; defaults to time.time()
     _redactor: Any
