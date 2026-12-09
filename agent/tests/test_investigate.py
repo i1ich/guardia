@@ -362,12 +362,19 @@ def test_chat_hypothesizer_converts_the_wire_format():
 
             class Runnable:
                 def invoke(self, prompt):
-                    return {"parsed": wire, "raw": AIMessage(content="", usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10})}
+                    return {
+                        "parsed": wire,
+                        "raw": AIMessage(
+                            content="",
+                            usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10},
+                            response_metadata={"token_usage": {"cost": 0.0123}},
+                        ),
+                    }
 
             return Runnable()
 
-    out, tokens = make_chat_hypothesizer(FakeChat())({"system": "s", "incident": {}, "evidence": []})
-    assert tokens == 10
+    out, tokens, cost = make_chat_hypothesizer(FakeChat())({"system": "s", "incident": {}, "evidence": []})
+    assert tokens == 10 and cost == 0.0123
     assert out.more_evidence[0].args == {"function": "f", "window_minutes": 30}
 
 

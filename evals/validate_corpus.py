@@ -30,7 +30,7 @@ MIN_INCIDENTS = 6
 # Evidence the T6/T17 tools can fetch. An incident with none of these cannot
 # satisfy M3 (every claim cites retrievable evidence) and is excluded from
 # M3 and held-out scoring; it still serves classification tests.
-RETRIEVABLE_EVIDENCE_TYPES = {"log", "metric", "stack_event", "runbook"}
+RETRIEVABLE_EVIDENCE_TYPES = {"log", "metric", "stack_event", "runbook", "probe"}
 
 
 def m3_eligible(record: dict) -> bool:
@@ -38,7 +38,7 @@ def m3_eligible(record: dict) -> bool:
 
 
 def validate(corpus_dir: Path) -> int:
-    schema = json.loads(SCHEMA_PATH.read_text())
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     validator = Draft202012Validator(schema)
 
     # _placeholder-* files only prove the schema shape; they are not incidents
@@ -56,7 +56,7 @@ def validate(corpus_dir: Path) -> int:
     ineligible: list[str] = []
 
     for path in incident_files:
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         for error in sorted(validator.iter_errors(record), key=str):
             errors += 1
             print(f"{path.name}: {error.message} (at {'/'.join(map(str, error.path))})")

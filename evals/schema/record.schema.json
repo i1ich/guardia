@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/guardia/evals/schema/record.schema.json",
+  "title": "Guardia incident record (T14)",
+  "description": "What one graph run leaves behind: written by the postmortem node to the guardia-incidents row (postmortem_json) and mirrored as Markdown (postmortem_md). Redacted. evals/promote.py turns it into a corpus row (incident.schema.json) by adding only the human labels.",
+  "type": "object",
+  "required": [
+    "schema_version", "incident_id", "source_system", "alarm_name", "opened_at", "closed_at",
+    "stage_reached", "envelope", "classification", "investigation",
+    "proposal", "human_response", "execution", "verification", "usage"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "incident_id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "source_system": { "type": ["string", "null"] },
+    "alarm_name": { "type": ["string", "null"] },
+    "opened_at": { "type": ["string", "null"] },
+    "closed_at": { "type": "string", "format": "date-time" },
+    "stage_reached": { "enum": ["classification", "investigation", "proposal", "approval", "execution", "verification"] },
+    "envelope": { "type": "object" },
+    "classification": {
+      "type": "object",
+      "required": ["incident_class", "source", "severity"],
+      "additionalProperties": false,
+      "properties": {
+        "incident_class": { "type": ["string", "null"] },
+        "source": { "type": ["string", "null"] },
+        "severity": { "type": ["string", "null"] }
+      }
+    },
+    "investigation": {
+      "type": "object",
+      "required": [
+        "rounds", "executed_steps", "evidence", "hypotheses", "dropped_claims", "rejected_steps",
+        "sufficiency_reason", "model_sufficient", "outcome", "handoff_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rounds": { "type": "integer", "minimum": 0 },
+        "executed_steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tool", "args"],
+            "properties": { "tool": { "type": "string" }, "args": { "type": "object" } }
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "type", "ref", "excerpt"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^E[0-9]+$" },
+              "type": { "enum": ["log", "metric", "stack_event", "runbook", "probe", "gap"] },
+              "ref": { "type": "string" },
+              "excerpt": { "type": "string" }
+            }
+          }
+        },
+        "hypotheses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rank", "cause", "confidence", "claims"],
+            "properties": {
+              "rank": { "type": "integer", "minimum": 1 },
+              "cause": { "type": "string" },
+              "confidence": { "enum": ["low", "medium", "high"] },
+              "claims": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["text", "evidence_ids"],
+                  "properties": {
+                    "text": { "type": "string" },
+                    "evidence_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dropped_claims": { "type": "array" },
+        "rejected_steps": { "type": "array" },
+        "sufficiency_reason": { "type": ["string", "null"] },
+        "model_sufficient": { "type": ["boolean", "null"] },
+        "outcome": { "enum": ["hypotheses-ready", "needs-human", null] },
+        "handoff_reason": { "type": ["string", "null"] }
+      }
+    },
+    "proposal": { "type": ["object", "null"], "description": "T11: the single proposed action with its rollback note." },
+    "human_response": { "type": ["object", "null"], "description": "T11: approve / reject / ask-for-more / take-over." },
+    "execution": { "type": ["object", "null"], "description": "T12: the mutating call and its result." },
+    "verification": { "type": ["object", "null"], "description": "T13: alarm cleared or escalated." },
+    "usage": {
+      "type": "object",
+      "required": ["tokens", "cost_usd", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "tokens": { "type": "integer", "minimum": 0 },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "model": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

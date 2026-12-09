@@ -1,7 +1,7 @@
 """Run the triage graph with the real model on real incident envelopes.
 
 Usage:
-    python evals/live_run.py --labels DIR --out DIR [--since ISO] [--budget N]
+    python evals/live_run.py --labels DIR --out DIR [--since ISO] [--budget N] [--write-records]
 
 For each label file in --labels (incident JSON from the fault-injection
 harness or the corpus), the script finds the newest matching incident row in
@@ -10,7 +10,9 @@ the T5 envelope from it, and runs classify -> plan -> gather -> redact ->
 hypothesize -> sufficiency with the model from `model.build_chat_model()`
 and the real read-only tools, under the operator's own credentials.
 
-It writes one result JSON per incident plus summary.json to --out. Results
+It writes one result JSON per incident plus summary.json to --out. With
+--write-records the postmortem node (T14) also writes each incident record
+and its Markdown mirror onto the incident's row in guardia-incidents. Results
 hold redacted evidence excerpts and model output: keep --out outside the
 public repository.
 
@@ -41,6 +43,7 @@ from guardia_agent import model  # noqa: E402
 from guardia_agent.classify import make_llm_classifier  # noqa: E402
 from guardia_agent.graph import build_triage_graph  # noqa: E402
 from guardia_agent.investigate import DEFAULT_TOKEN_BUDGET, make_chat_hypothesizer  # noqa: E402
+from guardia_agent.postmortem import DynamoRecordSink  # noqa: E402
 
 REGION = "sa-east-1"
 INCIDENTS_TABLE = "guardia-incidents"
@@ -71,9 +74,9 @@ def newest_envelope(table, alarm_name: str, since: str) -> tuple[str, dict[str, 
     return row["incident_id"], {k: row[k] for k in ENVELOPE_KEYS if k in row}
 
 
-def run_one(graph, envelope: dict[str, Any]) -> tuple[dict[str, Any], float]:
+def run_one(graph, incident_id: str, envelope: dict[str, Any]) -> tuple[dict[str, Any], float]:
     started = time.monotonic()
-    final = graph.invoke({"envelope": envelope})
+    final = graph.invoke({"incident_id": incident_id, "envelope": envelope})
     return final, time.monotonic() - started
 
 
@@ -96,6 +99,8 @@ def summarize(label: dict[str, Any], incident_id: str, final: dict[str, Any], se
         "iterations": final.get("iteration", 0),
         "evidence_items": len(final.get("evidence", [])),
         "tokens_used": final.get("tokens_used", 0),
+        "cost_usd": round(final.get("cost_usd", 0.0), 4),
+        "record_written": final.get("record_written", False),
         "hypotheses": len(hypotheses),
         "claims_kept": kept,
         "claims_dropped": dropped,
@@ -111,16 +116,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--since", default="1970-01-01T00:00:00Z", help="ignore incident rows opened before this ISO time")
     parser.add_argument("--budget", type=int, default=DEFAULT_TOKEN_BUDGET)
+    parser.add_argument("--write-records", action="store_true", help="write T14 records to guardia-incidents")
     args = parser.parse_args(argv)
 
     os.environ.setdefault("GUARDIA_RUNBOOKS_BUCKET", f"guardia-runbooks-{boto3.client('sts').get_caller_identity()['Account']}-{REGION}")
     chat = model.build_chat_model()
+    table = boto3.resource("dynamodb", region_name=REGION).Table(INCIDENTS_TABLE)
     graph = build_triage_graph(
         llm_classify=make_llm_classifier(chat),
         hypothesizer=make_chat_hypothesizer(chat),
         token_budget=args.budget,
+        record_sink=DynamoRecordSink(table) if args.write_records else None,
+        model_id=chat.model_name,
     )
-    table = boto3.resource("dynamodb", region_name=REGION).Table(INCIDENTS_TABLE)
     args.out.mkdir(parents=True, exist_ok=True)
 
     summary = []
@@ -133,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         incident_id, envelope = found
         print(f"RUN  {label['incident_id']} <- {incident_id}", flush=True)
         try:
-            final, seconds = run_one(graph, envelope)
+            final, seconds = run_one(graph, incident_id, envelope)
         except Exception as exc:  # one broken incident must not hide the others
             print(f"FAIL {label['incident_id']}: {type(exc).__name__}: {exc}")
             summary.append({"label_id": label["incident_id"], "incident_id": incident_id, "error": f"{type(exc).__name__}: {exc}"})
@@ -146,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             f"     class {row['classified_as']} ({row['classification_source']}, correct={row['class_correct']}) "
             f"outcome {row['outcome']} {row['handoff_reason'] or ''} ({row['sufficiency_reason']}) iter {row['iterations']} "
             f"rejected {row['rejected_steps']} "
-            f"tokens {row['tokens_used']} claims {row['claims_kept']}/{row['claims_dropped']} dropped {row['seconds']}s"
+            f"tokens {row['tokens_used']} ${row['cost_usd']} record {row['record_written']} claims {row['claims_kept']}/{row['claims_dropped']} dropped {row['seconds']}s"
         )
 
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

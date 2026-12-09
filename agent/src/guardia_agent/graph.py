@@ -1,5 +1,6 @@
 """Triage graph: classify -> (conditional edge) -> plan_<class> -> gather
--> redact -> hypothesize -> (sufficiency edge) -> done | gather | handoff.
+-> redact -> hypothesize -> (sufficiency edge) -> done | gather | handoff
+-> postmortem (T14: the incident record, on every path).
 
 Without a `hypothesizer` the graph stops after the plan nodes (the T9 slice).
 T11+ add the human gate after `finish`. No checkpointer is attached by
@@ -24,6 +25,7 @@ from guardia_agent.investigate import (
     route_sufficiency,
 )
 from guardia_agent.plan import PLANNERS, make_plan_node, plan_node_name
+from guardia_agent.postmortem import RecordSink, make_postmortem_node
 from guardia_agent.state import IncidentState
 
 
@@ -33,6 +35,8 @@ def build_triage_graph(
     hypothesizer: Hypothesizer | None = None,
     tool_runner: ToolRunner = default_tool_runner,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
+    record_sink: RecordSink | None = None,
+    model_id: str | None = None,
 ):
     graph = StateGraph(IncidentState)
     graph.add_node("classify", make_classify_node(llm_classify))
@@ -45,13 +49,15 @@ def build_triage_graph(
         graph.add_node("hypothesize", make_hypothesize_node(hypothesizer, token_budget))
         graph.add_node("finish", finish_node)
         graph.add_node("handoff", handoff_node)
+        graph.add_node("postmortem", make_postmortem_node(record_sink, model_id))
         graph.add_edge("gather", "redact")
         graph.add_edge("redact", "hypothesize")
         graph.add_conditional_edges(
             "hypothesize", route_sufficiency, {"done": "finish", "gather": "gather", "handoff": "handoff"}
         )
-        graph.add_edge("finish", END)
-        graph.add_edge("handoff", END)
+        graph.add_edge("finish", "postmortem")
+        graph.add_edge("handoff", "postmortem")
+        graph.add_edge("postmortem", END)
     graph.set_entry_point("classify")
     graph.add_conditional_edges(
         "classify",

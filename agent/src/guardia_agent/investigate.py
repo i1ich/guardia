@@ -82,8 +82,8 @@ SUFFICIENCY_RULES = (
 )
 
 ToolRunner = Callable[[str, dict[str, Any]], dict[str, Any]]
-# prompt payload -> (parsed output, tokens used by the call)
-Hypothesizer = Callable[[dict[str, Any]], tuple["HypothesisOutput", int]]
+# prompt payload -> (parsed output, tokens used by the call[, cost in USD as reported])
+Hypothesizer = Callable[[dict[str, Any]], tuple]
 
 
 # --------------------------------------------------------------------- schemas
@@ -435,8 +435,9 @@ def make_hypothesize_node(hypothesizer: Hypothesizer, token_budget: int = DEFAUL
         if used >= token_budget:  # never call the model past the budget
             return {"handoff_reason": "token-budget", "hypotheses": state.get("hypotheses", [])}
 
-        output, tokens = hypothesizer(build_prompt_payload(state))
+        output, tokens, *rest = hypothesizer(build_prompt_payload(state))
         used += tokens
+        cost = state.get("cost_usd", 0.0) + (float(rest[0]) if rest and rest[0] else 0.0)
         hypotheses, dropped = check_citations(output, {e["id"] for e in state["evidence"]})
         sufficient, reason = assess_sufficiency(hypotheses, state["evidence"])
         steps = output.more_evidence[:3]
@@ -445,6 +446,7 @@ def make_hypothesize_node(hypothesizer: Hypothesizer, token_budget: int = DEFAUL
             "hypotheses": [h.model_dump() for h in hypotheses],
             "dropped_claims": state.get("dropped_claims", []) + dropped,
             "tokens_used": used,
+            "cost_usd": cost,
             "sufficient": sufficient,
             "sufficiency_reason": reason,
             "model_sufficient": output.sufficient,
@@ -492,7 +494,7 @@ def make_chat_hypothesizer(chat_model: Any) -> Hypothesizer:
     """Wrap a LangChain chat model. The model has no tools bound."""
     structured = chat_model.with_structured_output(WireOutput, include_raw=True)
 
-    def hypothesize(payload: dict[str, Any]) -> tuple[HypothesisOutput, int]:
+    def hypothesize(payload: dict[str, Any]) -> tuple[HypothesisOutput, int, float]:
         system = payload["system"]
         body = {k: v for k, v in payload.items() if k != "system"}
         prompt = f"{system}\n\n<incident>{json.dumps(body['incident'])}</incident>\n<evidence>\n"
@@ -502,7 +504,8 @@ def make_chat_hypothesizer(chat_model: Any) -> Hypothesizer:
         usage = getattr(result.get("raw"), "usage_metadata", None) or {}
         wire = result.get("parsed")
         parsed = wire.to_output() if wire is not None else HypothesisOutput()
+        raw_usage = (getattr(result.get("raw"), "response_metadata", None) or {}).get("token_usage") or {}
         # No usage reported must not mean "free": fall back to ~4 characters per token.
-        return parsed, int(usage.get("total_tokens") or len(prompt) // 4)
+        return parsed, int(usage.get("total_tokens") or len(prompt) // 4), float(raw_usage.get("cost") or 0.0)
 
     return hypothesize
