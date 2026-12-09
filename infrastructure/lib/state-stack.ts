@@ -44,7 +44,7 @@ export class GuardiaStateStack extends cdk.Stack {
 
     new ssm.StringParameter(this, "ModelParam", {
       parameterName: "/guardia/model",
-      stringValue: "claude-sonnet-5",
+      stringValue: "anthropic/claude-sonnet-5",
     });
 
     new ssm.StringParameter(this, "EmbeddingModelParam", {
