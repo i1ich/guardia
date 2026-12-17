@@ -16,7 +16,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from guardia_agent.redact import Redactor
+from guardia_agent.redact import Redactor, sanitize
 from guardia_agent.state import INCIDENT_CLASSES, UNDETERMINED, IncidentState
 
 logger = logging.getLogger(__name__)
@@ -86,8 +86,8 @@ def make_classify_node(llm_classify: LLMClassifier | None = None):
             return {"incident_class": UNDETERMINED, "severity": severity, "classification_source": "fallback:no-llm"}
 
         # The envelope reaches a model, so it goes through redaction first (T7).
-        redactor = state.get("_redactor") or Redactor()
-        safe = {**envelope, "reason": redactor.redact(envelope.get("reason", ""))}
+        redactor = Redactor.from_state(state.get("redaction"))
+        safe = sanitize(envelope, redactor)
         try:
             chosen = llm_classify(safe)
         except Exception:  # a broken model must degrade to the broad plan, not kill the incident
@@ -96,16 +96,16 @@ def make_classify_node(llm_classify: LLMClassifier | None = None):
                 "incident_class": UNDETERMINED,
                 "severity": severity,
                 "classification_source": "fallback:llm-error",
-                "_redactor": redactor,
+                "redaction": redactor.to_state(),
             }
         if chosen not in _ERRORS_AMBIGUOUS:
             return {
                 "incident_class": UNDETERMINED,
                 "severity": severity,
                 "classification_source": "fallback:llm-invalid-class",
-                "_redactor": redactor,
+                "redaction": redactor.to_state(),
             }
-        return {"incident_class": chosen, "severity": severity, "classification_source": "llm", "_redactor": redactor}
+        return {"incident_class": chosen, "severity": severity, "classification_source": "llm", "redaction": redactor.to_state()}
 
     return classify_node
 

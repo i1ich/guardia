@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
-from guardia_agent.redact import Redactor
+from guardia_agent.redact import Redactor, sanitize
 from guardia_agent.state import IncidentState
 
 logger = logging.getLogger(__name__)
@@ -69,18 +69,6 @@ class DynamoRecordSink:
 
 def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def sanitize(value: Any, redactor: Redactor) -> Any:
-    """Redact every string in a JSON-like value. Keys stay as they are, and so does an evidence
-    `ref`: it is the citation's retrievable pointer, passed through untouched as in T7."""
-    if isinstance(value, str):
-        return redactor.redact(value)
-    if isinstance(value, dict):
-        return {k: (v if k == "ref" else sanitize(v, redactor)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [sanitize(v, redactor) for v in value]
-    return value
 
 
 def _step(key: str) -> dict[str, Any]:
@@ -132,7 +120,7 @@ def build_record(state: IncidentState, closed_epoch: float, model_id: str | None
     }
     # Evidence was redacted before the model saw it; this second pass also covers the envelope,
     # the model's own text and anything a later stage adds. Same redactor, same placeholders.
-    return sanitize(record, state.get("_redactor") or Redactor())
+    return sanitize(record, Redactor.from_state(state.get("redaction")))
 
 
 def _cell(text: Any) -> str:

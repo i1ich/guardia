@@ -3,7 +3,7 @@
 Placed on every path into a model call. Strips secret-shaped substrings
 from evidence text before it can reach the model, replacing each with a
 *stable* placeholder rather than deleting it: the same secret value maps
-to the same placeholder everywhere within one `Redactor` instance, so
+to the same placeholder everywhere within one incident run, so
 citations, cross-references between evidence items, and "is this the same
 token as before" reasoning all survive redaction intact. What never
 survives is the secret itself.
@@ -14,12 +14,18 @@ to the source line. That separation is what lets M3 (evidence grounding)
 hold even though the model only ever sees scrubbed text: a citation
 resolves through `ref` to the original tool call, not through the
 (redacted) excerpt.
+
+The mapping lives in graph state, which a checkpointer writes to storage,
+so it holds a salted digest of each value and never the value itself.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -72,11 +78,23 @@ class Redactor:
     """Stateful across one incident run: the same secret value always maps
     to the same placeholder, no matter how many evidence items it appears in."""
 
-    _placeholders: dict[tuple[str, str], str] = field(default_factory=dict)
+    _salt: str = field(default_factory=lambda: secrets.token_hex(16))
+    _placeholders: dict[str, str] = field(default_factory=dict)
     _counters: dict[str, int] = field(default_factory=dict)
 
+    @classmethod
+    def from_state(cls, saved: dict[str, Any] | None) -> "Redactor":
+        """Continue the mapping that `to_state` saved; a new one if there is none."""
+        if not saved:
+            return cls()
+        return cls(saved["salt"], dict(saved["placeholders"]), dict(saved["counters"]))
+
+    def to_state(self) -> dict[str, Any]:
+        """Plain data for graph state. Holds digests and placeholders, no values."""
+        return {"salt": self._salt, "placeholders": dict(self._placeholders), "counters": dict(self._counters)}
+
     def _placeholder_for(self, label: str, value: str) -> str:
-        key = (label, value)
+        key = hashlib.sha256(f"{self._salt}|{label}|{value}".encode()).hexdigest()
         if key not in self._placeholders:
             self._counters[label] = self._counters.get(label, 0) + 1
             self._placeholders[key] = f"[REDACTED-{label}-{self._counters[label]}]"
@@ -112,12 +130,24 @@ def redact_evidence(evidence: list[dict], redactor: Redactor | None = None) -> l
     return redacted
 
 
+def sanitize(value: Any, redactor: Redactor) -> Any:
+    """Redact every string in a JSON-like value. Keys stay as they are, and so does an evidence
+    `ref`: it is the citation's retrievable pointer, passed through untouched."""
+    if isinstance(value, str):
+        return redactor.redact(value)
+    if isinstance(value, dict):
+        return {k: (v if k == "ref" else sanitize(v, redactor)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sanitize(v, redactor) for v in value]
+    return value
+
+
 def redact_node(state: dict) -> dict:
     """LangGraph node: redacts every evidence excerpt in `state["evidence"]`
     before any node downstream of this one is allowed to call a model."""
-    redactor: Redactor = state.get("_redactor") or Redactor()
+    redactor = Redactor.from_state(state.get("redaction"))
     return {
         **state,
         "evidence": redact_evidence(state.get("evidence", []), redactor),
-        "_redactor": redactor,
+        "redaction": redactor.to_state(),
     }

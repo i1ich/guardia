@@ -1,0 +1,68 @@
+# invariant -> code (path#symbol) -> tests (path::name). Checked by agent/tests/test_invariants.py.
+INV-01:
+  code:
+    - agent/src/guardia_agent/investigate.py#build_prompt_payload
+    - agent/src/guardia_agent/classify.py#make_classify_node
+  tests:
+    - agent/tests/test_invariants.py::test_inv01_no_secret_in_any_model_prompt
+INV-02:
+  code:
+    - agent/src/guardia_agent/investigate.py#make_gather_node
+    - agent/src/guardia_agent/redact.py#to_state
+  tests:
+    - agent/tests/test_invariants.py::test_inv02_checkpoints_hold_no_secret_from_tools
+INV-03:
+  code:
+    - agent/src/guardia_agent/investigate.py#check_citations
+  tests:
+    - agent/tests/test_invariants.py::test_inv03_every_surviving_claim_cites_existing_evidence
+INV-04:
+  code:
+    - agent/src/guardia_agent/investigate.py#assess_sufficiency
+  tests:
+    - agent/tests/test_invariants.py::test_inv04_sufficiency_is_exactly_s1_to_s4
+    - agent/tests/test_investigate.py::test_code_not_the_model_decides_sufficiency
+INV-05:
+  code:
+    - agent/src/guardia_agent/investigate.py#is_direct_evidence
+  tests:
+    - agent/tests/test_invariants.py::test_inv05_nothing_found_is_not_direct_evidence
+INV-06:
+  code:
+    - agent/src/guardia_agent/investigate.py#route_sufficiency
+    - agent/src/guardia_agent/investigate.py#make_hypothesize_node
+  tests:
+    - agent/tests/test_invariants.py::test_inv06_every_route_respects_the_bounds
+    - agent/tests/test_invariants.py::test_inv06_a_model_that_never_stops_is_stopped
+    - agent/tests/test_investigate.py::test_budget_already_spent_means_no_model_call_at_all
+INV-07:
+  code:
+    - agent/src/guardia_agent/investigate.py#valid_step
+    - agent/src/guardia_agent/investigate.py#make_gather_node
+  tests:
+    - agent/tests/test_invariants.py::test_inv07_only_valid_read_steps_run_once
+INV-08:
+  code:
+    - infrastructure/lib/iam-policy-guard.ts#assertNoForbiddenActions
+    - infrastructure/lib/graph-stack.ts#MODEL_PARAMETERS
+  tests:
+    - infrastructure/test/iam-stack.test.ts::neither role's synthesized policy grants a forbidden action
+    - infrastructure/test/graph-stack.test.ts::parameter values are readable only for the model parameters
+INV-09:
+  code:
+    - infrastructure/lambda/t5-intake/intake.py#process_alarm
+  tests:
+    - agent/tests/test_intake.py::test_first_alarm_opens_exactly_one_incident
+    - agent/tests/test_intake.py::test_second_state_change_60s_later_joins_instead_of_opening
+INV-10:
+  code:
+    - infrastructure/lambda/t10-graph/graph_handler.py#_claim
+  tests:
+    - agent/tests/test_graph_lambda.py::test_a_second_start_does_not_run_the_graph_again
+INV-11:
+  code:
+    - agent/src/guardia_agent/postmortem.py#make_postmortem_node
+  tests:
+    - agent/tests/test_postmortem.py::test_finished_run_leaves_a_schema_valid_record
+    - agent/tests/test_postmortem.py::test_handoff_path_also_leaves_a_record
+    - agent/tests/test_postmortem.py::test_record_and_markdown_carry_no_secret_from_any_source

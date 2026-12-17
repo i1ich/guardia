@@ -17,7 +17,8 @@
 Definitions (the prompt is rendered from these same constants):
 
 * Direct evidence: an item of type log, metric, stack_event or probe, i.e. an
-  observation of the system. A runbook or a gap item is not direct evidence.
+  observation of the system. A runbook item, a gap item and an empty result
+  ("nothing found") are not direct evidence.
 * Cause: the underlying condition whose correction would clear the alarm (a
   bad configuration value, a bad deploy, an expired credential, a capacity
   setting). The symptom the alarm already shows (an HTTP status, an
@@ -49,7 +50,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from guardia_agent.redact import Redactor, redact_evidence
+from guardia_agent.redact import Redactor, redact_evidence, sanitize
 from guardia_agent.state import IncidentState
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ SUFFICIENCY_RULES = (
     ("S1", "no-cited-hypothesis", "at least one hypothesis has a claim with a valid citation"),
     ("S2", "top-not-high-confidence", "the top-ranked hypothesis has confidence high"),
     ("S3", "top-cites-no-direct-evidence", "the top-ranked hypothesis cites at least one direct evidence item "
-     "(log, metric, stack_event or probe; a runbook or gap item does not count)"),
+     "(log, metric, stack_event or probe; a runbook item, a gap item or an empty result does not count)"),
     ("S4", "ambiguous-top", "no other hypothesis also has confidence high"),
 )
 
@@ -314,12 +315,15 @@ def make_gather_node(tool_runner: ToolRunner = default_tool_runner):
         with ThreadPoolExecutor(max_workers=MAX_PARALLEL_CALLS) as pool:
             results = list(pool.map(run_step, fresh))
 
+        # Redacted here, not only in the next node: a checkpointer saves state after every node.
+        redactor = Redactor.from_state(state.get("redaction"))
         evidence = list(state.get("evidence", []))
         for items in results:
-            for item in items:
+            for item in redact_evidence(items, redactor):
                 evidence.append({**item, "id": f"E{len(evidence) + 1}"})
         return {
             "evidence": evidence,
+            "redaction": redactor.to_state(),
             "executed_steps": sorted(done),
             "new_evidence_count": sum(len(r) for r in results),
             "iteration": iteration + 1,
@@ -330,8 +334,8 @@ def make_gather_node(tool_runner: ToolRunner = default_tool_runner):
 
 def redact_for_model(state: IncidentState) -> dict[str, Any]:
     """The T7 redaction node, restricted to the keys this loop owns."""
-    redactor: Redactor = state.get("_redactor") or Redactor()
-    return {"evidence": redact_evidence(state.get("evidence", []), redactor), "_redactor": redactor}
+    redactor = Redactor.from_state(state.get("redaction"))
+    return {"evidence": redact_evidence(state.get("evidence", []), redactor), "redaction": redactor.to_state()}
 
 
 SYSTEM_PROMPT = (
@@ -352,7 +356,8 @@ def system_prompt() -> str:
         f"{SYSTEM_PROMPT}\n\n"
         f"The cause of a hypothesis is {CAUSE_DEFINITION}.\n\n"
         "Direct evidence means an item of type log, metric, stack_event or probe. A runbook item is the "
-        "operator's procedure, not an observation; a gap item is a failed read.\n\n"
+        "operator's procedure, not an observation; a gap item is a failed read; an item that reports that "
+        "nothing was found is not direct evidence.\n\n"
         f"Confidence of each hypothesis, use exactly these definitions:\n{confidence}\n\n"
         "The investigation is complete when all of these hold (checked by code after your answer; "
         f"set sufficient=true only if you expect them to hold):\n{rules}\n\n"
@@ -365,14 +370,16 @@ def system_prompt() -> str:
     )
 
 
-def build_prompt_payload(state: IncidentState) -> dict[str, Any]:
+def build_prompt_payload(state: IncidentState, redactor: Redactor | None = None) -> dict[str, Any]:
     from guardia_agent.plan import STACK_FOR_SYSTEM
 
     envelope = state["envelope"]
     iteration = state.get("iteration", 0)
+    redactor = redactor or Redactor.from_state(state.get("redaction"))
     return {
         "system": system_prompt(),
-        "incident": {
+        # The envelope is alarm text, so it is redacted like evidence.
+        "incident": sanitize({
             "class": state.get("incident_class"),
             "severity": state.get("severity"),
             "alarm_name": envelope.get("alarm_name"),
@@ -381,7 +388,7 @@ def build_prompt_payload(state: IncidentState) -> dict[str, Any]:
             "opened": envelope.get("timestamp"),
             "stack": STACK_FOR_SYSTEM.get(envelope.get("source_system", "")),
             "reason": envelope.get("reason"),
-        },
+        }, redactor),
         "evidence": [{"id": e["id"], "type": e["type"], "ref": e["ref"], "excerpt": e.get("excerpt", "")} for e in state["evidence"]],
         "iteration": iteration,
         "rounds_left": max(0, MAX_ITERATIONS - iteration),
@@ -413,6 +420,11 @@ def check_citations(output: HypothesisOutput, evidence_ids: set[str]) -> tuple[l
     return kept, dropped
 
 
+def is_direct_evidence(item: dict[str, Any]) -> bool:
+    """An observation of the system. A result that found nothing carries the locator "empty"."""
+    return item["type"] in DIRECT_EVIDENCE_TYPES and not item.get("ref", "").endswith("#empty")
+
+
 def assess_sufficiency(hypotheses: list[Hypothesis], evidence: list[dict[str, Any]]) -> tuple[bool, str]:
     """Rules S1-S4 over the parser's surviving hypotheses. Returns (sufficient, reason); the reason is
     "ok" or the code of the first rule that failed."""
@@ -421,8 +433,8 @@ def assess_sufficiency(hypotheses: list[Hypothesis], evidence: list[dict[str, An
     top = min(hypotheses, key=lambda h: h.rank)
     if top.confidence != "high":
         return False, "top-not-high-confidence"
-    types = {e["id"]: e["type"] for e in evidence}
-    if not any(types.get(i) in DIRECT_EVIDENCE_TYPES for c in top.claims for i in c.evidence_ids):
+    direct = {e["id"] for e in evidence if is_direct_evidence(e)}
+    if not any(i in direct for c in top.claims for i in c.evidence_ids):
         return False, "top-cites-no-direct-evidence"
     if any(h is not top and h.confidence == "high" for h in hypotheses):
         return False, "ambiguous-top"
@@ -435,7 +447,8 @@ def make_hypothesize_node(hypothesizer: Hypothesizer, token_budget: int = DEFAUL
         if used >= token_budget:  # never call the model past the budget
             return {"handoff_reason": "token-budget", "hypotheses": state.get("hypotheses", [])}
 
-        output, tokens, *rest = hypothesizer(build_prompt_payload(state))
+        redactor = Redactor.from_state(state.get("redaction"))
+        output, tokens, *rest = hypothesizer(build_prompt_payload(state, redactor))
         used += tokens
         cost = state.get("cost_usd", 0.0) + (float(rest[0]) if rest and rest[0] else 0.0)
         hypotheses, dropped = check_citations(output, {e["id"] for e in state["evidence"]})
@@ -446,6 +459,7 @@ def make_hypothesize_node(hypothesizer: Hypothesizer, token_budget: int = DEFAUL
             "hypotheses": [h.model_dump() for h in hypotheses],
             "dropped_claims": state.get("dropped_claims", []) + dropped,
             "tokens_used": used,
+            "redaction": redactor.to_state(),
             "cost_usd": cost,
             "sufficient": sufficient,
             "sufficiency_reason": reason,

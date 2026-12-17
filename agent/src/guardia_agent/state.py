@@ -40,4 +40,4 @@ class IncidentState(TypedDict, total=False):
     record: dict[str, Any]  # the T14 incident record built by `postmortem`
     record_written: bool  # the sink accepted it
     now_epoch: float  # test seam; defaults to time.time()
-    _redactor: Any
+    redaction: dict[str, Any]  # Redactor.to_state(): placeholder mapping, no secret values
