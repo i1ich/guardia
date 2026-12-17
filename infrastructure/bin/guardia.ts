@@ -6,6 +6,7 @@ import { GuardiaSpikeStack } from "../lib/spike-stack";
 import { GuardiaIamStack } from "../lib/iam-stack";
 import { GuardiaIntakeStack } from "../lib/intake-stack";
 import { GuardiaInjectStack } from "../lib/inject-stack";
+import { GuardiaGraphStack, GRAPH_FUNCTION_NAME } from "../lib/graph-stack";
 
 const app = new cdk.App();
 
@@ -28,13 +29,25 @@ new GuardiaIamStack(app, "GuardiaIamStack", {
   runbooksBucketArn: stateStack.runbooksBucket.bucketArn,
 });
 
+const graphStack = new GuardiaGraphStack(app, "GuardiaGraphStack", {
+  env,
+  incidentsTableArn: stateStack.incidentsTable.tableArn,
+  incidentsTableName: stateStack.incidentsTable.tableName,
+  runbooksBucketArn: stateStack.runbooksBucket.bucketArn,
+  runbooksBucketName: stateStack.runbooksBucket.bucketName,
+});
+
 const intakeStack = new GuardiaIntakeStack(app, "GuardiaIntakeStack", {
   env,
+  graphFunctionName: GRAPH_FUNCTION_NAME,
   checkpointsTableArn: stateStack.checkpointsTable.tableArn,
   checkpointsTableName: stateStack.checkpointsTable.tableName,
   incidentsTableArn: stateStack.incidentsTable.tableArn,
   incidentsTableName: stateStack.incidentsTable.tableName,
 });
+
+// Intake invokes the graph function by name, so it has to exist first.
+intakeStack.addStackDependency(graphStack);
 
 new GuardiaInjectStack(app, "GuardiaInjectStack", {
   env,

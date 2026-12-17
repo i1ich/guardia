@@ -199,3 +199,19 @@ def test_handler_parses_sns_records_and_survives_junk(tables, monkeypatch):
     results = intake.handler(event, None)
     assert [r["action"] for r in results] == ["opened", "ignored", "ignored"]
     assert len(incidents.scan()["Items"]) == 1
+
+
+def test_handler_starts_the_graph_for_every_delivery_that_names_an_incident(tables, monkeypatch):
+    monkeypatch.setenv("GUARDIA_INCIDENTS_TABLE", "guardia-incidents")
+    monkeypatch.setenv("GUARDIA_CHECKPOINTS_TABLE", "guardia-checkpoints")
+    monkeypatch.setenv("GUARDIA_GRAPH_FUNCTION", "guardia-graph")
+    monkeypatch.setenv("AWS_REGION", REGION)
+    started = []
+    monkeypatch.setattr(intake, "start_graph", lambda client, function, incident_id: started.append((function, incident_id)))
+    record = {"Sns": {"Message": json.dumps(alarm_message())}}
+    ignored = {"Sns": {"Message": json.dumps(alarm_message(state="OK"))}}
+
+    results = intake.handler({"Records": [record, record, ignored]}, None)
+
+    assert [r["action"] for r in results] == ["opened", "duplicate", "ignored"]
+    assert started == [("guardia-graph", results[0]["incident_id"])] * 2

@@ -47,5 +47,6 @@ test("runbooks bucket is versioned, encrypted, and blocks all public access", ()
 test("model SSM parameters are declared", () => {
   const template = synth();
   template.hasResourceProperties("AWS::SSM::Parameter", { Name: "/guardia/model" });
+  template.hasResourceProperties("AWS::SSM::Parameter", { Name: "/guardia/model-provider" });
   template.hasResourceProperties("AWS::SSM::Parameter", { Name: "/guardia/embedding-model" });
 });

@@ -11,6 +11,7 @@ function synth(): Template {
     checkpointsTableName: "guardia-checkpoints",
     incidentsTableArn: "arn:aws:dynamodb:sa-east-1:111111111111:table/guardia-incidents",
     incidentsTableName: "guardia-incidents",
+    graphFunctionName: "guardia-graph",
   });
   return Template.fromStack(stack);
 }
@@ -55,6 +56,17 @@ test("intake Lambda's own statements hold no forbidden action and only three Dyn
   const rows = statements.find((s: any) => s.Sid === "GuardiaIntakeRows");
   expect(rows.Action).toEqual(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]);
   expect(rows.Resource).not.toContain("*");
+});
+
+test("intake may invoke the graph function and no other", () => {
+  const template = synth();
+  const statements = Object.values(template.findResources("AWS::IAM::Policy")).flatMap(
+    (p: any) => p.Properties.PolicyDocument.Statement,
+  );
+  const start = statements.find((s: any) => s.Sid === "GuardiaStartGraph");
+  expect(start.Action).toBe("lambda:InvokeFunction");
+  expect(JSON.stringify(start.Resource)).toContain(":function:guardia-graph");
+  expect(JSON.stringify(start.Resource)).not.toContain("*");
 });
 
 test("function receives table names and the dedup window", () => {

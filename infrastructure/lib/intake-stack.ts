@@ -14,6 +14,8 @@ export interface GuardiaIntakeStackProps extends cdk.StackProps {
   incidentsTableArn: string;
   checkpointsTableName: string;
   incidentsTableName: string;
+  /** The Lambda that runs the triage graph; intake starts it for each incident. */
+  graphFunctionName: string;
 }
 
 /**
@@ -54,8 +56,9 @@ export class GuardiaIntakeStack extends cdk.Stack {
     this.alarmTopic = new sns.Topic(this, "AlarmTopic", { topicName: "guardia-alarms" });
 
     // Its own role, not guardia-read-role: that role is for graph nodes and
-    // deliberately has no log-write actions. This one can write three
-    // single-row DynamoDB operations and its own logs, nothing else.
+    // deliberately has no log-write actions. This one can do three
+    // single-row DynamoDB operations, start the graph function and write its
+    // own logs, nothing else.
     this.intakeFunction = new lambda.Function(this, "IntakeFunction", {
       functionName: "guardia-intake",
       code: lambda.Code.fromAsset(path.join(__dirname, "..", "lambda", "t5-intake"), {
@@ -69,6 +72,7 @@ export class GuardiaIntakeStack extends cdk.Stack {
         GUARDIA_INCIDENTS_TABLE: props.incidentsTableName,
         GUARDIA_CHECKPOINTS_TABLE: props.checkpointsTableName,
         GUARDIA_DEDUP_WINDOW_SECONDS: String(DEDUP_WINDOW_SECONDS),
+        GUARDIA_GRAPH_FUNCTION: props.graphFunctionName,
       },
     });
 
@@ -78,6 +82,21 @@ export class GuardiaIntakeStack extends cdk.Stack {
         sid: "GuardiaIntakeRows",
         actions: INTAKE_DYNAMO_ACTIONS,
         resources: [props.incidentsTableArn, props.checkpointsTableArn],
+      }),
+    );
+
+    this.intakeFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: "GuardiaStartGraph",
+        actions: ["lambda:InvokeFunction"],
+        resources: [
+          this.formatArn({
+            service: "lambda",
+            resource: "function",
+            resourceName: props.graphFunctionName,
+            arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ],
       }),
     );
 

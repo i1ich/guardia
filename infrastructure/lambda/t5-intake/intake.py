@@ -7,10 +7,11 @@ the same alarm to that incident instead of opening a second one.
 Deliberately stdlib + boto3 only, so the Lambda ships as a plain asset with
 no vendored dependencies (unlike the T4 spike).
 
-Starting the graph run is NOT wired yet: the graph (T9/T10) and its Lambda
-do not exist. A newly opened incident is written with graph_status
-"pending_graph"; T9 replaces that with an async invoke of the graph Lambda
-(mode "start", thread_id = incident_id).
+A newly opened incident is written with graph_status "pending_graph" and the
+graph Lambda is invoked asynchronously (mode "start", thread_id =
+incident_id). Every delivery that resolves to an incident invokes it again, so
+a start lost to an error is repaired by the SNS retry; the graph Lambda claims
+the row first and runs each incident only once.
 """
 
 from __future__ import annotations
@@ -196,11 +197,22 @@ def process_alarm(
     return {"action": "joined", "incident_id": existing_id}
 
 
+def start_graph(lambda_client, function_name: str, incident_id: str) -> None:
+    lambda_client.invoke(
+        FunctionName=function_name,
+        InvocationType="Event",
+        Payload=json.dumps({"mode": "start", "thread_id": incident_id}).encode(),
+    )
+
+
 def handler(event: dict, context: Any) -> list[dict[str, Any]]:
     dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "sa-east-1"))
     incidents = dynamodb.Table(os.environ["GUARDIA_INCIDENTS_TABLE"])
     checkpoints = dynamodb.Table(os.environ["GUARDIA_CHECKPOINTS_TABLE"])
     window = int(os.environ.get("GUARDIA_DEDUP_WINDOW_SECONDS", DEFAULT_DEDUP_WINDOW_SECONDS))
+
+    graph_function = os.environ.get("GUARDIA_GRAPH_FUNCTION")
+    lambda_client = boto3.client("lambda", region_name=os.environ.get("AWS_REGION", "sa-east-1")) if graph_function else None
 
     results = []
     for record in event.get("Records", []):
@@ -211,8 +223,9 @@ def handler(event: dict, context: Any) -> list[dict[str, Any]]:
         except (KeyError, ValueError) as error:
             results.append({"action": "ignored", "reason": f"unparseable message: {error}"})
             continue
-        results.append(
-            process_alarm(message, incidents=incidents, checkpoints=checkpoints, window_seconds=window)
-        )
+        result = process_alarm(message, incidents=incidents, checkpoints=checkpoints, window_seconds=window)
+        results.append(result)
+        if graph_function and "incident_id" in result:
+            start_graph(lambda_client, graph_function, result["incident_id"])
     print(json.dumps(results, default=str))
     return results

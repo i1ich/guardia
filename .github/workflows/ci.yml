@@ -39,8 +39,9 @@ jobs:
           python-version: "3.12"
       - run: npm ci
         working-directory: infrastructure
-      # The T4 spike Lambda is vendored, not bundled; the spike stack tests and synth need the build dir.
+      # The T4 spike and graph Lambdas are vendored, not bundled; their stack tests and synth need the build dirs.
       - run: bash infrastructure/lambda/t4-spike/build.sh
+      - run: bash infrastructure/lambda/t10-graph/build.sh
       - run: npx tsc --noEmit
         working-directory: infrastructure
       # Includes the T8 policy snapshot tests: the build fails if either

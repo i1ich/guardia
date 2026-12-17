@@ -44,7 +44,13 @@ export class GuardiaStateStack extends cdk.Stack {
 
     new ssm.StringParameter(this, "ModelParam", {
       parameterName: "/guardia/model",
-      stringValue: "anthropic/claude-sonnet-5",
+      stringValue: "step-3.7-flash",
+    });
+
+    // Which entry of PROVIDERS in agent/src/guardia_agent/model.py serves /guardia/model.
+    new ssm.StringParameter(this, "ModelProviderParam", {
+      parameterName: "/guardia/model-provider",
+      stringValue: "stepfun",
     });
 
     new ssm.StringParameter(this, "EmbeddingModelParam", {

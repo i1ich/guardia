@@ -1,0 +1,5 @@
+# Keep in step with agent/pyproject.toml.
+langgraph==1.2.11
+langchain-openai==1.8.8
+pydantic==2.13.5
+boto3==1.43.85
