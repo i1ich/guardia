@@ -8,6 +8,9 @@ import { assertNoForbiddenActions } from "./iam-policy-guard";
 import { CHECKPOINT_STATE_ACTIONS, READ_INSPECTION_ACTIONS, RUNBOOK_READ_ACTIONS } from "./iam-stack";
 
 export const GRAPH_FUNCTION_NAME = "guardia-graph";
+const GRAPH_TIMEOUT = cdk.Duration.minutes(10);
+/** A claim older than the timeout plus this margin belongs to a run that no longer exists. */
+const STALE_MARGIN_SECONDS = 300;
 
 /** The only parameters whose values the graph Lambda may read (see PROVIDERS in model.py). */
 export const MODEL_PARAMETERS = [
@@ -43,7 +46,7 @@ export class GuardiaGraphStack extends cdk.Stack {
       runtime: lambda.Runtime.PYTHON_3_12,
       handler: "graph_handler.handler",
       // A measured run takes about 100-120 s (three rounds).
-      timeout: cdk.Duration.minutes(10),
+      timeout: GRAPH_TIMEOUT,
       memorySize: 1024,
       // The handler claims the incident row before running, so an async retry
       // would only be skipped.
@@ -55,6 +58,7 @@ export class GuardiaGraphStack extends cdk.Stack {
       environment: {
         GUARDIA_INCIDENTS_TABLE: props.incidentsTableName,
         GUARDIA_RUNBOOKS_BUCKET: props.runbooksBucketName,
+        GUARDIA_GRAPH_STALE_SECONDS: String(GRAPH_TIMEOUT.toSeconds() + STALE_MARGIN_SECONDS),
       },
     });
 

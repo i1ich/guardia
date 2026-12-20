@@ -63,13 +63,20 @@ reads the values of the model parameters only.
 
 The record agrees with `evals/schema/record.schema.json` and holds no secret.
 
+### INV-12. A claimed incident gets a final status
+
+After a Lambda timeout the incident has the status `failed:timeout`. A late
+run cannot overwrite a final status. A failure cannot overwrite `done:*`.
+
 ## Not yet true
 
 These properties are necessary and the code does not have them.
 
-### OPEN-01. A claimed incident gets a final status
+### OPEN-01. A lost run gets a final status without a later start
 
-A Lambda timeout leaves the incident at `running`. No retry occurs.
+A crash or an out-of-memory kill leaves the incident at `running`. The next
+start for the same incident marks it `failed:abandoned`. An incident with no
+later start stays at `running`.
 
 ### OPEN-02. A citation gives the same evidence later
 

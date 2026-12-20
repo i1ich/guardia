@@ -49,21 +49,31 @@ class DynamoRecordSink:
     """Writes the record onto the incident's own row in guardia-incidents.
 
     The JSON is stored as a string (not a DynamoDB map) so floats need no
-    Decimal conversion and the record round-trips byte for byte."""
+    Decimal conversion and the record round-trips byte for byte.
 
-    def __init__(self, table):
+    With `require_status`, the write happens only while graph_status has that value. The graph Lambda
+    passes "running", so a run that ends after its incident was marked failed cannot overwrite it."""
+
+    def __init__(self, table, require_status: str | None = None):
         self.table = table
+        self.require_status = require_status
 
     def write(self, incident_id: str, record: dict[str, Any], markdown: str) -> None:
+        values = {
+            ":j": json.dumps(record, sort_keys=True),
+            ":m": markdown,
+            ":g": f"done:{record['investigation']['outcome']}",
+            ":c": record["closed_at"],
+        }
+        condition = {}
+        if self.require_status:
+            condition = {"ConditionExpression": "graph_status = :req"}
+            values[":req"] = self.require_status
         self.table.update_item(
             Key={"incident_id": incident_id},
             UpdateExpression="SET postmortem_json = :j, postmortem_md = :m, graph_status = :g, closed_at = :c",
-            ExpressionAttributeValues={
-                ":j": json.dumps(record, sort_keys=True),
-                ":m": markdown,
-                ":g": f"done:{record['investigation']['outcome']}",
-                ":c": record["closed_at"],
-            },
+            ExpressionAttributeValues=values,
+            **condition,
         )
 
 

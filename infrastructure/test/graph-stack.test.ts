@@ -27,7 +27,11 @@ test("function gets its table, the runbook bucket and no async retries", () => {
     Handler: "graph_handler.handler",
     Timeout: 600,
     Environment: {
-      Variables: { GUARDIA_INCIDENTS_TABLE: "guardia-incidents", GUARDIA_RUNBOOKS_BUCKET: "guardia-runbooks-test" },
+      Variables: {
+        GUARDIA_INCIDENTS_TABLE: "guardia-incidents",
+        GUARDIA_RUNBOOKS_BUCKET: "guardia-runbooks-test",
+        GUARDIA_GRAPH_STALE_SECONDS: "900",
+      },
     },
   });
   template.hasResourceProperties("AWS::Lambda::EventInvokeConfig", { MaximumRetryAttempts: 0 });

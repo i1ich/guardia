@@ -66,3 +66,12 @@ INV-11:
     - agent/tests/test_postmortem.py::test_finished_run_leaves_a_schema_valid_record
     - agent/tests/test_postmortem.py::test_handoff_path_also_leaves_a_record
     - agent/tests/test_postmortem.py::test_record_and_markdown_carry_no_secret_from_any_source
+INV-12:
+  code:
+    - infrastructure/lambda/t10-graph/graph_handler.py#run_incident
+    - infrastructure/lambda/t10-graph/graph_handler.py#_finish
+    - agent/src/guardia_agent/postmortem.py#DynamoRecordSink
+  tests:
+    - agent/tests/test_graph_lambda.py::test_a_run_past_its_deadline_is_marked_failed_and_cannot_be_overwritten_later
+    - agent/tests/test_graph_lambda.py::test_a_failure_does_not_overwrite_a_finished_incident
+    - agent/tests/test_graph_lambda.py::test_handler_gives_the_run_less_time_than_the_lambda_has
